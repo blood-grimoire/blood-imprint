@@ -2,9 +2,9 @@
   "$schema": "https://raw.githubusercontent.com/hashgraph-online/awesome-blood/main/schema/blood-resource-v1.0.0.schema.json",
   "specVersion": "1.0.0",
   "name": "blood-imprint",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "kind": "cli-tool",
-  "summary": "PROPOSED \u2014 Compare HookHash values against expected values and report where they match and where they differ.",
+  "summary": "CAST \u2014 Compare HookHash values against expected values and report where they match and where they differ.",
   "url": "https://github.com/blood-grimoire/blood-imprint",
   "repository": {
     "type": "git",
@@ -29,7 +29,7 @@
   "safety": {
     "notes": [
       "Blood is an early pre-alpha language. This entry is a laboratory artifact, not a security certification.",
-      "PROPOSED only. The spell is not built. No artifact exists to run."
+      "CAST 2026-12-25 (Batch D.3). Read-only composition over Blood Hookscan output; no network, never signs, never submits. Independent review pending."
     ]
   }
 }

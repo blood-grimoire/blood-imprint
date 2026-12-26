@@ -1,0 +1,35 @@
+name: blood-imprint
+version: 0.1.0
+status: cast
+purpose: Compare HookHash values in Blood Hookscan's output against expected values and report where they match and where they differ.
+stance: open-local
+capabilities:
+  - std.sys.Fs
+  - std.sys.Stdio
+declared_vs_enforced:
+  declared: this spell's own Fs reads of the two named input files and Stdio; the package carries no dependencies
+  enforced: each input file is refused above 1,048,576 bytes; a malformed expectation line names its line and exits 2; a malformed Hookscan line refuses the run as bad_scan; hash comparison is exact and case-sensitive; the spell's code expresses no network, transaction, signature, or submission path
+prohibited:
+  - signing
+  - transaction_submission
+  - network_access
+  - retries
+deterministic: true
+inputs:
+  argv: "check <hookscan-output> <expectations>"
+outputs:
+  stdout: IMPRINT verdict lines and an IMPRINT_TOTAL line, or an IMPRINT_ERROR line
+  exit_code: 0 when differ is 0, 1 when any verdict differs or stands unexpected, 2 on a malformed input or usage
+limits:
+  input_bytes: 1048576 per file, enforced before comparison
+  requests_per_run: 0
+verification:
+  unit_tests: { required: true, result: "pass, 6 of 6 (match, one-byte differ, hookless differ, expect-absent both directions, malformed expectation line numbering, malformed scan refusal)" }
+  negative_tests: { required: true, result: "pass, the differ path is proven as evidence: altered-byte DIFFER, hookless found=absent DIFFER, expect-absent DIFFER, plus bad-expectation and usage refusals in the cross-check" }
+  property_tests: { required: true, result: "pass, the cross-check's Python comparison agrees with the Blood comparison on every fixture case and on the live scan" }
+  independent_implementation: { required: true, result: "pass, imprint.py agrees on 7 of 7 cases including the live proof: six court accounts read live, rendered by the cast Hookscan binary, judged MATCH 6 of 6 against the logged expectations" }
+  independent_review: { required: true, result: pending }
+proof_tier: composition (input is Hookscan's output; the live proof runs over live Hookscan output produced from fresh node reads by the cross-check)
+communion:
+  speaks_to: [COM-03, COM-06, COM-07, COM-11]
+  gates_passed: none — the COM battery stands 0/12

@@ -1,0 +1,312 @@
+// Blood Imprint — a read-only HookHash comparator written in
+// Blood, of the blood-grimoire house. One of the Ledger-writing
+// casts of Batch D.
+//
+// The law of this spell, stated in its own house: Imprint
+// compares the HookHash values in Blood Hookscan's output
+// against expected values and reports where they match and
+// where they differ. Imprint consumes Hookscan's output shape:
+// it does not re-implement the ledger read, and it holds no
+// ledger code of its own. The spell never signs. The spell
+// never submits. The spell makes no network request: its whole
+// input is two files, Hookscan's output and an expectations
+// file.
+//
+// Usage: blood_imprint check <hookscan-output> <expectations>
+//
+// The expectations file holds one judgement per line:
+//   expect <account> <HOOKHASH>     the account must carry it
+//   expect-absent <account>         the account must carry none
+// Blank lines and lines starting with '#' are commentary.
+//
+// Verdicts:
+//   IMPRINT account=<a> verdict=MATCH hookhash=<H>
+//   IMPRINT account=<a> verdict=MATCH state=absent
+//   IMPRINT account=<a> verdict=DIFFER expected=<E> found=<F>
+//   IMPRINT account=<a> verdict=DIFFER expected=<E> found=absent
+//   IMPRINT account=<a> verdict=DIFFER expected=absent found=<F>
+//   IMPRINT account=<a> verdict=UNEXPECTED hookhash=<H>
+//   IMPRINT_TOTAL match=<n> differ=<n>
+// Exit 0 when differ is 0, exit 1 when any verdict differs or
+// stands unexpected, exit 2 on a malformed input or usage.
+//
+// A DIFFER is a first-class verdict, not an error of the spell:
+// the differ path is what makes the match path mean anything,
+// and this spell's evidence proves both directions. Hash
+// comparison is exact and case-sensitive: one byte changed in
+// an expectation is a DIFFER, never a match.
+//
+// Limits: each input file is refused above 1,048,576 bytes
+// (the house ceiling). One comparison per run. Capabilities:
+// Fs reads of the two named files and Stdio only.
+
+namespace blood_imprint
+
+priv fn token_after(line: str, key: str) -> Option<str> {
+    let needle = "${key}="
+    let at = find_sub(line, needle)
+    match at {
+        Option.None => Option<str>.None,
+        Option.Some(i) => {
+            let start = i + needle.len()
+            let rest = line[start..line.len()]
+            let sp = find_or_end(rest, " ")
+            Option<str>.Some(rest[0..sp].clone())
+        }
+    }
+}
+
+priv fn find_sub(s: str, needle: str) -> Option<u64> {
+    if needle.len() == 0 || needle.len() > s.len() { return Option<u64>.None }
+    let i: u64 = 0
+    while i + needle.len() <= s.len() {
+        if s[i..i + needle.len()] == needle { return Option<u64>.Some(i) }
+        i = i + 1
+    }
+    Option<u64>.None
+}
+
+priv fn find_or_end(s: str, needle: str) -> u64 {
+    match find_sub(s, needle) {
+        Option.Some(i) => i,
+        Option.None => s.len(),
+    }
+}
+
+struct Found {
+    account: str,
+    hookhash: str,
+}
+
+struct Expect {
+    account: str,
+    hash: str,
+    absent: bool,
+    line: u64,
+}
+
+pub fn parse_expectations(text: str) -> (Vec<Expect>, u64) {
+    let out: Vec<Expect> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.len() > 0 && line.byte(0) != 35 {
+            let parts = split_ws(line)
+            if parts.len() == 3 && parts[0] == "expect" && is_hash(parts[2]) {
+                out.push(Expect { account: parts[1].clone(), hash: parts[2].clone(), absent: false, line: i + 1 })
+            } else if parts.len() == 2 && parts[0] == "expect-absent" {
+                out.push(Expect { account: parts[1].clone(), hash: "", absent: true, line: i + 1 })
+            } else {
+                return (out, i + 1)
+            }
+        }
+        i = i + 1
+    }
+    (out, 0)
+}
+
+priv fn split_ws(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 32 || b == 9 {
+            if cur.len() > 0 {
+                out.push(cur.clone())
+                cur = ""
+            }
+        } else {
+            cur.push(s[i..i + 1])
+        }
+        i = i + 1
+    }
+    if cur.len() > 0 { out.push(cur.clone()) }
+    out
+}
+
+pub fn is_hash(s: str) -> bool {
+    if s.len() != 64 { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 70)
+        if !ok { return false }
+        i = i + 1
+    }
+    true
+}
+
+pub fn parse_scan(text: str) -> (Vec<Found>, bool) {
+    let out: Vec<Found> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        if line.starts_with("HOOKSCAN account=") {
+            let account = token_after(line, "account")
+            let hash = token_after(line, "hookhash")
+            match (account, hash) {
+                (Option.Some(a), Option.Some(h)) => {
+                    if !is_hash(h) { return (out, false) }
+                    out.push(Found { account: a, hookhash: h })
+                }
+                _ => return (out, false),
+            }
+        }
+        i = i + 1
+    }
+    (out, true)
+}
+
+pub fn render(found: Vec<Found>, expects: Vec<Expect>) -> (str, u8) {
+    let lines: Vec<str> = []
+    let matched: u64 = 0
+    let differed: u64 = 0
+    for e in expects {
+        let hit: Option<str> = Option<str>.None
+        for f in found {
+            if f.account == e.account { hit = Option<str>.Some(f.hookhash) }
+        }
+        if e.absent {
+            match hit {
+                Option.None => {
+                    lines.push("IMPRINT account=${e.account} verdict=MATCH state=absent")
+                    matched = matched + 1
+                }
+                Option.Some(h) => {
+                    lines.push("IMPRINT account=${e.account} verdict=DIFFER expected=absent found=${h}")
+                    differed = differed + 1
+                }
+            }
+        } else {
+            match hit {
+                Option.None => {
+                    lines.push("IMPRINT account=${e.account} verdict=DIFFER expected=${e.hash} found=absent")
+                    differed = differed + 1
+                }
+                Option.Some(h) => {
+                    if h == e.hash {
+                        lines.push("IMPRINT account=${e.account} verdict=MATCH hookhash=${h}")
+                        matched = matched + 1
+                    } else {
+                        lines.push("IMPRINT account=${e.account} verdict=DIFFER expected=${e.hash} found=${h}")
+                        differed = differed + 1
+                    }
+                }
+            }
+        }
+    }
+    for f in found {
+        let named = false
+        for e in expects {
+            if e.account == f.account { named = true }
+        }
+        if !named {
+            lines.push("IMPRINT account=${f.account} verdict=UNEXPECTED hookhash=${f.hookhash}")
+            differed = differed + 1
+        }
+    }
+    lines.push("IMPRINT_TOTAL match=${matched} differ=${differed}")
+    let out = ""
+    for l in lines {
+        out.push(l)
+        out.push("\n")
+    }
+    (out, if differed == 0 { 0 } else { 1 })
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 || args[0] != "check" {
+            std.sys.Stdio.write_out("IMPRINT_ERROR usage\n")?
+            2
+        } else {
+            let scan_text = std.sys.Fs.read_text(args[1])?
+            let exp_text = std.sys.Fs.read_text(args[2])?
+            if scan_text.len() > 1_048_576 || exp_text.len() > 1_048_576 {
+                std.sys.Stdio.write_out("IMPRINT_ERROR error=too_large\n")?
+                2
+            } else {
+                let (found, ok) = parse_scan(scan_text)
+                if !ok {
+                    std.sys.Stdio.write_out("IMPRINT_ERROR error=bad_scan\n")?
+                    2
+                } else {
+                    let (expects, bad_line) = parse_expectations(exp_text)
+                    if bad_line > 0 {
+                        std.sys.Stdio.write_out("IMPRINT_ERROR line=${bad_line}\n")?
+                        2
+                    } else {
+                        let (out, code) = render(found, expects)
+                        std.sys.Stdio.write_out(out)?
+                        code
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Tests.
+// ---------------------------------------------------------------------
+
+test "a matching hash renders MATCH" {
+    let scan = "HOOKSCAN account=rA entry=X hookhash=0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DA params=none grants=0 prev_txn=T prev_ledger=1\nHOOKSCAN_TOTAL account=rA hooks=1\n"
+    let (found, ok) = parse_scan(scan)
+    assert ok
+    let (expects, bad) = parse_expectations("expect rA 0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DA\n")
+    assert bad == 0
+    let (out, code) = render(found, expects)
+    assert code == 0
+    assert out == "IMPRINT account=rA verdict=MATCH hookhash=0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DA\nIMPRINT_TOTAL match=1 differ=0\n"
+}
+
+test "one byte changed in the expectation renders DIFFER" {
+    let scan = "HOOKSCAN account=rA entry=X hookhash=0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DA params=none grants=0 prev_txn=T prev_ledger=1\n"
+    let (found, ok) = parse_scan(scan)
+    assert ok
+    let (expects, bad) = parse_expectations("expect rA 0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DB\n")
+    assert bad == 0
+    let (out, code) = render(found, expects)
+    assert code == 1
+    assert out == "IMPRINT account=rA verdict=DIFFER expected=0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DB found=0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DA\nIMPRINT_TOTAL match=0 differ=1\n"
+}
+
+test "an expectation against a hookless account renders DIFFER found=absent" {
+    let (found, ok) = parse_scan("HOOKSCAN_TOTAL account=rB hooks=0\n")
+    assert ok
+    let (expects, bad) = parse_expectations("expect rB 0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DA\n")
+    assert bad == 0
+    let (out, code) = render(found, expects)
+    assert code == 1
+    assert out == "IMPRINT account=rB verdict=DIFFER expected=0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DA found=absent\nIMPRINT_TOTAL match=0 differ=1\n"
+}
+
+test "expect-absent matches a hookless account and differs against a hooked one" {
+    let (found, ok) = parse_scan("HOOKSCAN account=rA entry=X hookhash=0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DA params=none grants=0 prev_txn=T prev_ledger=1\n")
+    assert ok
+    let (e1, _) = parse_expectations("expect-absent rB\n")
+    let (out1, code1) = render(found, e1)
+    assert code1 == 1
+    assert out1.starts_with("IMPRINT account=rB verdict=MATCH state=absent\nIMPRINT account=rA verdict=UNEXPECTED")
+    let (e2, _) = parse_expectations("expect-absent rA\n")
+    let (out2, code2) = render(found, e2)
+    assert code2 == 1
+    assert out2.starts_with("IMPRINT account=rA verdict=DIFFER expected=absent found=0DEB")
+}
+
+test "a malformed expectation line names its line" {
+    let (_, bad) = parse_expectations("expect rA SHORT\n")
+    assert bad == 1
+    let (_, bad2) = parse_expectations("# comment\n\nexpect rA 0DEB58950D262747756051A6A7999FF236D5A4D176CF3AFDB34ADCD3C1BA58DA extra\n")
+    assert bad2 == 3
+}
+
+test "a malformed scan line refuses the parse" {
+    let (_, ok) = parse_scan("HOOKSCAN account=rA entry=X params=none\n")
+    assert !ok
+}

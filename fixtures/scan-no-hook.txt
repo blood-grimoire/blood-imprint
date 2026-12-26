@@ -1,0 +1,2 @@
+HOOKSCAN_TOTAL account=rHookless1111111111111111111111 hooks=0
+WITNESS node=https://xahau-test.net/ ledger_index=15247635 validated=true
