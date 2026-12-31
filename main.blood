@@ -167,7 +167,7 @@ pub fn render(found: Vec<Found>, expects: Vec<Expect>) -> (str, u8) {
     for e in expects {
         let hit: Option<str> = Option<str>.None
         for f in found {
-            if f.account == e.account { hit = Option<str>.Some(f.hookhash) }
+            if f.account == e.account { hit = Option<str>.Some(f.hookhash.clone()) }
         }
         if e.absent {
             match hit {
